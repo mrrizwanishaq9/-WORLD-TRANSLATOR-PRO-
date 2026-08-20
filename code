@@ -1,0 +1,1632 @@
+# ============================================================
+# 🌍 WORLD TRANSLATOR PRO+
+# Smart Auto-Correction + Suggestions + 100+ Languages
+# Google Colab | Single Cell
+# ============================================================
+
+# ============================================================
+# 1. INSTALL PACKAGES
+# ============================================================
+
+import subprocess
+import sys
+
+packages = [
+    "gradio",
+    "deep-translator",
+    "requests",
+    "beautifulsoup4",
+    "rapidfuzz",
+    "wordfreq"
+]
+
+for package in packages:
+    subprocess.run(
+        [sys.executable, "-m", "pip", "install", "-q", package],
+        check=False
+    )
+
+
+# ============================================================
+# 2. IMPORTS
+# ============================================================
+
+import sqlite3
+import requests
+import re
+import html
+from datetime import datetime
+
+import gradio as gr
+
+from bs4 import BeautifulSoup
+from deep_translator import GoogleTranslator
+
+from rapidfuzz import process, fuzz
+from wordfreq import zipf_frequency, top_n_list
+
+
+# ============================================================
+# 3. DATABASE
+# ============================================================
+
+DB_NAME = "world_translator_pro.db"
+
+conn = sqlite3.connect(
+    DB_NAME,
+    check_same_thread=False
+)
+
+cursor = conn.cursor()
+
+cursor.execute("""
+CREATE TABLE IF NOT EXISTS history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_language TEXT,
+    target_language TEXT,
+    original_text TEXT,
+    corrected_text TEXT,
+    translated_text TEXT,
+    input_type TEXT,
+    created_at TEXT
+)
+""")
+
+conn.commit()
+
+
+# ============================================================
+# 4. LANGUAGE LIST
+# ============================================================
+
+try:
+
+    raw_languages = GoogleTranslator.get_supported_languages(
+        as_dict=True
+    )
+
+    language_dict = {
+        name.title(): code
+        for name, code in raw_languages.items()
+    }
+
+except Exception:
+
+    language_dict = {
+        "Afrikaans": "af",
+        "Arabic": "ar",
+        "Bengali": "bn",
+        "Chinese": "zh-CN",
+        "Chinese Simplified": "zh-CN",
+        "Chinese Traditional": "zh-TW",
+        "Czech": "cs",
+        "Danish": "da",
+        "Dutch": "nl",
+        "English": "en",
+        "Finnish": "fi",
+        "French": "fr",
+        "German": "de",
+        "Greek": "el",
+        "Gujarati": "gu",
+        "Hebrew": "iw",
+        "Hindi": "hi",
+        "Hungarian": "hu",
+        "Indonesian": "id",
+        "Italian": "it",
+        "Japanese": "ja",
+        "Kannada": "kn",
+        "Korean": "ko",
+        "Malay": "ms",
+        "Malayalam": "ml",
+        "Marathi": "mr",
+        "Nepali": "ne",
+        "Persian": "fa",
+        "Polish": "pl",
+        "Portuguese": "pt",
+        "Punjabi": "pa",
+        "Romanian": "ro",
+        "Russian": "ru",
+        "Spanish": "es",
+        "Swedish": "sv",
+        "Tamil": "ta",
+        "Telugu": "te",
+        "Thai": "th",
+        "Turkish": "tr",
+        "Ukrainian": "uk",
+        "Urdu": "ur",
+        "Vietnamese": "vi"
+    }
+
+
+# Add Pashto manually if required
+if "Pashto" not in language_dict:
+    language_dict["Pashto"] = "ps"
+
+
+# ============================================================
+# 5. IMPORTANT LANGUAGE ALIASES
+# ============================================================
+
+language_aliases = {
+
+    "English US": "en",
+    "English UK": "en",
+    "English (US)": "en",
+    "English (UK)": "en",
+
+    "English": "en",
+
+    "Urdu": "ur",
+
+    "Punjabi": "pa",
+
+    "Pashto": "ps",
+
+    "Hindi": "hi",
+
+    "Chinese": "zh-CN",
+
+    "Chinese Simplified": "zh-CN",
+
+    "Chinese Traditional": "zh-TW",
+
+    "German": "de",
+
+    "French": "fr",
+
+    "Arabic": "ar",
+
+    "Spanish": "es"
+
+}
+
+
+def get_language_code(language):
+
+    return language_aliases.get(
+        language,
+        language_dict.get(language, "en")
+    )
+
+
+# ============================================================
+# 6. LANGUAGE ORDER
+# ============================================================
+
+priority = [
+    "English",
+    "Urdu",
+    "Pashto",
+    "Punjabi",
+    "Hindi",
+    "Chinese",
+    "Chinese Simplified",
+    "Chinese Traditional",
+    "German",
+    "French",
+    "Arabic",
+    "Spanish",
+    "Italian",
+    "Japanese",
+    "Korean",
+    "Russian"
+]
+
+languages = []
+
+for lang in priority:
+
+    if lang in language_dict:
+        if lang not in languages:
+            languages.append(lang)
+
+for lang in sorted(language_dict.keys()):
+
+    if lang not in languages:
+        languages.append(lang)
+
+
+# ============================================================
+# 7. SMART WORD DICTIONARY
+# ============================================================
+
+# English word list
+try:
+
+    ENGLISH_WORDS = top_n_list(
+        "en",
+        50000
+    )
+
+except Exception:
+
+    ENGLISH_WORDS = [
+        "hello",
+        "world",
+        "backend",
+        "background",
+        "backup",
+        "computer",
+        "programming",
+        "python",
+        "project",
+        "website",
+        "application",
+        "database",
+        "security",
+        "network",
+        "internet",
+        "translation",
+        "language",
+        "development",
+        "developer",
+        "information",
+        "technology"
+    ]
+
+
+# ============================================================
+# 8. CUSTOM COMMON WORDS
+# ============================================================
+
+COMMON_WORDS = [
+
+    "hello",
+    "hi",
+    "thanks",
+    "thank",
+    "please",
+    "welcome",
+    "good",
+    "morning",
+    "afternoon",
+    "evening",
+    "night",
+
+    "computer",
+    "computers",
+    "program",
+    "programming",
+    "programmer",
+    "python",
+    "javascript",
+    "website",
+    "web",
+    "application",
+    "app",
+    "software",
+    "hardware",
+
+    "backend",
+    "frontend",
+    "front",
+    "back",
+    "background",
+    "backup",
+    "backbone",
+    "backward",
+
+    "database",
+    "server",
+    "network",
+    "internet",
+    "security",
+    "cybersecurity",
+    "password",
+    "username",
+    "email",
+
+    "project",
+    "projects",
+    "development",
+    "developer",
+    "design",
+    "designer",
+
+    "information",
+    "technology",
+    "artificial",
+    "intelligence",
+    "machine",
+    "learning",
+
+    "translation",
+    "translator",
+    "language",
+    "languages",
+
+    "correct",
+    "correction",
+    "mistake",
+    "wrong",
+    "right",
+    "word",
+    "words",
+    "sentence",
+    "sentences",
+
+    "school",
+    "college",
+    "university",
+    "student",
+    "teacher",
+    "book",
+    "study",
+
+    "phone",
+    "mobile",
+    "android",
+    "iphone",
+
+    "Pakistan",
+    "India",
+    "America",
+    "England",
+    "Germany",
+    "China"
+]
+
+WORD_DATABASE = list(
+    dict.fromkeys(
+        ENGLISH_WORDS + COMMON_WORDS
+    )
+)
+
+
+# ============================================================
+# 9. SPECIAL CORRECTIONS
+# ============================================================
+
+COMMON_CORRECTIONS = {
+
+    "helo": "hello",
+    "helllo": "hello",
+    "hallo": "hello",
+
+    "thnaks": "thanks",
+    "tahnks": "thanks",
+    "thanx": "thanks",
+
+    "plese": "please",
+    "pleas": "please",
+
+    "bakend": "backend",
+    "backand": "backend",
+    "backned": "backend",
+    "backent": "backend",
+
+    "forntend": "frontend",
+    "fronend": "frontend",
+
+    "pyhton": "python",
+    "pthon": "python",
+
+    "progrm": "program",
+    "programing": "programming",
+    "programmin": "programming",
+
+    "websit": "website",
+    "webiste": "website",
+
+    "databse": "database",
+    "datbase": "database",
+
+    "securty": "security",
+    "secuirty": "security",
+
+    "passwrod": "password",
+    "pasword": "password",
+
+    "translater": "translator",
+    "transltor": "translator",
+    "transaltion": "translation",
+
+    "langauge": "language",
+    "languge": "language",
+
+    "infromation": "information",
+    "informaton": "information",
+
+    "technolgy": "technology",
+    "tecnology": "technology",
+
+    "developement": "development",
+    "develpment": "development",
+
+    "aplication": "application",
+    "applicaton": "application",
+
+    "compter": "computer",
+    "comptuer": "computer",
+
+    "interent": "internet",
+    "intenet": "internet"
+}
+
+
+# ============================================================
+# 10. SIMILAR WORD SUGGESTIONS
+# ============================================================
+
+def get_word_suggestions(
+    word,
+    limit=5
+):
+
+    word = word.lower().strip()
+
+    if not word:
+        return []
+
+    # Exact custom correction
+    if word in COMMON_CORRECTIONS:
+
+        correct = COMMON_CORRECTIONS[word]
+
+        suggestions = [
+            correct
+        ]
+
+        # Add other similar words
+        matches = process.extract(
+            word,
+            WORD_DATABASE,
+            scorer=fuzz.ratio,
+            limit=limit
+        )
+
+        for match, score, _ in matches:
+
+            if match not in suggestions:
+                suggestions.append(match)
+
+        return suggestions[:limit]
+
+    # Prefix suggestions
+    prefix_matches = []
+
+    for candidate in WORD_DATABASE:
+
+        if (
+            candidate.lower().startswith(word)
+            and candidate.lower() != word
+        ):
+
+            prefix_matches.append(candidate)
+
+    # Sort by frequency
+    prefix_matches = sorted(
+        prefix_matches,
+        key=lambda x: zipf_frequency(
+            x.lower(),
+            "en"
+        ),
+        reverse=True
+    )
+
+    if prefix_matches:
+
+        return prefix_matches[:limit]
+
+    # Fuzzy suggestions
+    matches = process.extract(
+        word,
+        WORD_DATABASE,
+        scorer=fuzz.ratio,
+        limit=limit
+    )
+
+    return [
+        match
+        for match, score, _
+        in matches
+        if score >= 55
+    ][:limit]
+
+
+# ============================================================
+# 11. SMART AUTO CORRECTION
+# ============================================================
+
+def correct_word(
+    word,
+    language_code="en"
+):
+
+    # Don't modify numbers
+    if word.isdigit():
+        return word, False
+
+    # Don't modify very short words
+    if len(word) <= 2:
+        return word, False
+
+    lower = word.lower()
+
+    # English smart correction
+    if language_code == "en":
+
+        if lower in COMMON_CORRECTIONS:
+
+            corrected = COMMON_CORRECTIONS[
+                lower
+            ]
+
+            # Preserve first-letter capitalization
+            if word[0].isupper():
+                corrected = corrected.capitalize()
+
+            return corrected, True
+
+        # If already common word
+        if lower in WORD_DATABASE:
+
+            return word, False
+
+        # Fuzzy match
+        matches = process.extract(
+            lower,
+            WORD_DATABASE,
+            scorer=fuzz.ratio,
+            limit=3
+        )
+
+        if matches:
+
+            best_word, score, _ = matches[0]
+
+            # Strong confidence
+            if score >= 88:
+
+                corrected = best_word
+
+                if word[0].isupper():
+                    corrected = corrected.capitalize()
+
+                return corrected, True
+
+    return word, False
+
+
+# ============================================================
+# 12. SMART SENTENCE CORRECTION
+# ============================================================
+
+def smart_correct_text(
+    text,
+    language
+):
+
+    if not text or not text.strip():
+
+        return "", [], 0
+
+    code = get_language_code(
+        language
+    )
+
+    # Currently strongest automatic spelling
+    # correction is English.
+    # Other languages remain unchanged to
+    # prevent unwanted modifications.
+
+    if code != "en":
+
+        return (
+            text,
+            [],
+            0
+        )
+
+    corrections = []
+
+    def replace_word(match):
+
+        original = match.group(0)
+
+        corrected, changed = correct_word(
+            original,
+            code
+        )
+
+        if changed:
+
+            corrections.append(
+                f"{original} → {corrected}"
+            )
+
+        return corrected
+
+    corrected_text = re.sub(
+        r"[A-Za-z]+",
+        replace_word,
+        text
+    )
+
+    return (
+        corrected_text,
+        corrections,
+        len(corrections)
+    )
+
+
+# ============================================================
+# 13. LIVE WORD SUGGESTIONS
+# ============================================================
+
+def suggestions_for_text(
+    text,
+    language
+):
+
+    if not text:
+
+        return "💡 **Suggestions:** Start typing..."
+
+    # Last word
+    match = re.search(
+        r"([A-Za-z]+)$",
+        text
+    )
+
+    if not match:
+
+        return "💡 **Suggestions:** —"
+
+    current_word = match.group(1)
+
+    suggestions = get_word_suggestions(
+        current_word,
+        limit=5
+    )
+
+    if not suggestions:
+
+        return "💡 **Suggestions:** No suggestions"
+
+    formatted = " • ".join(
+        f"`{word}`"
+        for word in suggestions
+    )
+
+    return (
+        "💡 **Suggestions:** "
+        + formatted
+    )
+
+
+# ============================================================
+# 14. FULL TRANSLATION
+# ============================================================
+
+def translate_text(
+    text,
+    source_language,
+    target_language
+):
+
+    if not text or not text.strip():
+
+        return (
+            "",
+            "",
+            "⚠️ Please enter some text."
+        )
+
+    try:
+
+        # Smart correction
+        corrected_text, corrections, count = (
+            smart_correct_text(
+                text,
+                source_language
+            )
+        )
+
+        source_code = get_language_code(
+            source_language
+        )
+
+        target_code = get_language_code(
+            target_language
+        )
+
+        # Translate
+        translated = translate_long_text(
+            corrected_text,
+            source_code,
+            target_code
+        )
+
+        # Correction report
+        if corrections:
+
+            correction_report = (
+                "🔧 **Auto Corrections:**\n\n"
+                + "\n".join(
+                    f"- {item}"
+                    for item in corrections
+                )
+            )
+
+        else:
+
+            correction_report = (
+                "✅ **No spelling corrections needed.**"
+            )
+
+        # Save history
+        save_history(
+            source_language,
+            target_language,
+            text,
+            corrected_text,
+            translated,
+            "Text"
+        )
+
+        return (
+            corrected_text,
+            translated,
+            correction_report
+        )
+
+    except Exception as e:
+
+        return (
+            "",
+            "",
+            "❌ Error: " + str(e)
+        )
+
+
+# ============================================================
+# 15. LONG TEXT TRANSLATION
+# ============================================================
+
+def translate_long_text(
+    text,
+    source_code,
+    target_code
+):
+
+    if not text.strip():
+        return ""
+
+    if source_code == target_code:
+        return text
+
+    translator = GoogleTranslator(
+        source=source_code,
+        target=target_code
+    )
+
+    paragraphs = text.split("\n")
+
+    results = []
+
+    chunk = ""
+
+    for paragraph in paragraphs:
+
+        paragraph = paragraph.strip()
+
+        if not paragraph:
+
+            if chunk:
+
+                try:
+
+                    results.append(
+                        translator.translate(
+                            chunk
+                        )
+                    )
+
+                except Exception as e:
+
+                    results.append(
+                        "[Translation Error]"
+                    )
+
+                chunk = ""
+
+            results.append("")
+
+            continue
+
+        if len(chunk) + len(paragraph) < 3500:
+
+            if chunk:
+                chunk += "\n" + paragraph
+            else:
+                chunk = paragraph
+
+        else:
+
+            if chunk:
+
+                try:
+
+                    results.append(
+                        translator.translate(
+                            chunk
+                        )
+                    )
+
+                except Exception:
+
+                    results.append(
+                        "[Translation Error]"
+                    )
+
+            chunk = paragraph
+
+    if chunk:
+
+        try:
+
+            results.append(
+                translator.translate(
+                    chunk
+                )
+            )
+
+        except Exception:
+
+            results.append(
+                "[Translation Error]"
+            )
+
+    return "\n".join(results)
+
+
+# ============================================================
+# 16. SAVE HISTORY
+# ============================================================
+
+def save_history(
+    source_language,
+    target_language,
+    original,
+    corrected,
+    translated,
+    input_type
+):
+
+    cursor.execute(
+        """
+        INSERT INTO history
+        (
+            source_language,
+            target_language,
+            original_text,
+            corrected_text,
+            translated_text,
+            input_type,
+            created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            source_language,
+            target_language,
+            original,
+            corrected,
+            translated,
+            input_type,
+            datetime.now().strftime(
+                "%Y-%m-%d %H:%M:%S"
+            )
+        )
+    )
+
+    conn.commit()
+
+
+# ============================================================
+# 17. WEBSITE TEXT EXTRACTION
+# ============================================================
+
+def extract_webpage_text(url):
+
+    url = url.strip()
+
+    if not url:
+        raise ValueError(
+            "URL is empty."
+        )
+
+    if not re.match(
+        r"^https?://",
+        url,
+        re.I
+    ):
+
+        url = "https://" + url
+
+    headers = {
+
+        "User-Agent":
+        "Mozilla/5.0 "
+        "(Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 "
+        "(KHTML, like Gecko) "
+        "Chrome/120 Safari/537.36"
+
+    }
+
+    response = requests.get(
+        url,
+        headers=headers,
+        timeout=20
+    )
+
+    response.raise_for_status()
+
+    soup = BeautifulSoup(
+        response.text,
+        "html.parser"
+    )
+
+    for tag in soup([
+        "script",
+        "style",
+        "noscript",
+        "svg",
+        "nav",
+        "footer",
+        "header",
+        "form"
+    ]):
+
+        tag.decompose()
+
+    text = soup.get_text(
+        separator="\n"
+    )
+
+    lines = []
+
+    for line in text.splitlines():
+
+        line = re.sub(
+            r"\s+",
+            " ",
+            line
+        ).strip()
+
+        if line:
+            lines.append(line)
+
+    text = "\n".join(lines)
+
+    if len(text) > 30000:
+
+        text = (
+            text[:30000]
+            + "\n\n[Website text truncated]"
+        )
+
+    return text
+
+
+# ============================================================
+# 18. WEBSITE TRANSLATION
+# ============================================================
+
+def translate_url(
+    url,
+    source_language,
+    target_language
+):
+
+    if not url.strip():
+
+        return (
+            "",
+            "",
+            "⚠️ Enter a URL."
+        )
+
+    try:
+
+        original = extract_webpage_text(
+            url
+        )
+
+        if not original:
+
+            return (
+                "",
+                "",
+                "❌ No readable text found."
+            )
+
+        source_code = get_language_code(
+            source_language
+        )
+
+        target_code = get_language_code(
+            target_language
+        )
+
+        translated = translate_long_text(
+            original,
+            source_code,
+            target_code
+        )
+
+        save_history(
+            source_language,
+            target_language,
+            url,
+            original,
+            translated,
+            "URL"
+        )
+
+        return (
+            original,
+            translated,
+            "✅ Website translated successfully."
+        )
+
+    except Exception as e:
+
+        return (
+            "",
+            "",
+            "❌ URL Error: " + str(e)
+        )
+
+
+# ============================================================
+# 19. HISTORY
+# ============================================================
+
+def get_history():
+
+    cursor.execute(
+        """
+        SELECT
+            id,
+            source_language,
+            target_language,
+            input_type,
+            original_text,
+            corrected_text,
+            translated_text,
+            created_at
+        FROM history
+        ORDER BY id DESC
+        LIMIT 100
+        """
+    )
+
+    rows = cursor.fetchall()
+
+    data = []
+
+    for row in rows:
+
+        data.append([
+
+            row[0],
+            row[1],
+            row[2],
+            row[3],
+            str(row[4])[:250],
+            str(row[5])[:250],
+            str(row[6])[:500],
+            row[7]
+
+        ])
+
+    return data
+
+
+def clear_history():
+
+    cursor.execute(
+        "DELETE FROM history"
+    )
+
+    conn.commit()
+
+    return []
+
+
+# ============================================================
+# 20. SWAP
+# ============================================================
+
+def swap_languages(
+    source,
+    target
+):
+
+    return target, source
+
+
+# ============================================================
+# 21. CSS
+# ============================================================
+
+CSS = """
+
+body {
+    background:
+    radial-gradient(
+        circle at top left,
+        #243b55,
+        #141e30 50%,
+        #080c18
+    ) !important;
+}
+
+.gradio-container {
+    max-width: 1250px !important;
+    margin: auto !important;
+}
+
+.title-box {
+    text-align: center;
+    padding: 28px;
+    border-radius: 25px;
+    margin-bottom: 20px;
+
+    background:
+    linear-gradient(
+        135deg,
+        rgba(255,255,255,.13),
+        rgba(255,255,255,.03)
+    );
+
+    border:
+    1px solid rgba(255,255,255,.15);
+}
+
+.title-box h1 {
+    font-size: 42px;
+    margin: 0;
+}
+
+.title-box p {
+    color: #b9c8dd;
+    font-size: 16px;
+}
+
+.suggestion-box {
+    border-radius: 15px;
+    padding: 10px;
+}
+
+.corrected-box {
+    border-radius: 15px;
+}
+
+textarea {
+    border-radius: 15px !important;
+}
+
+button {
+    border-radius: 12px !important;
+}
+
+.main-button {
+    min-height: 55px !important;
+    font-size: 18px !important;
+    font-weight: bold !important;
+}
+
+footer {
+    display: none !important;
+}
+
+"""
+
+
+# ============================================================
+# 22. HEADER
+# ============================================================
+
+HEADER = """
+
+<div class="title-box">
+
+<h1>🌍 World Translator Pro+</h1>
+
+<p>
+Smart AI-style Translation • Spelling Correction
+• Word Suggestions • Website Translation
+</p>
+
+<p>
+🌐 100+ Languages
+&nbsp; • &nbsp;
+🧠 Smart Correction
+&nbsp; • &nbsp;
+💡 Suggestions
+&nbsp; • &nbsp;
+🕘 History
+</p>
+
+</div>
+
+"""
+
+
+# ============================================================
+# 23. GRADIO APPLICATION
+# ============================================================
+
+with gr.Blocks(
+    title="World Translator Pro+"
+) as app:
+
+    gr.HTML(
+        HEADER
+    )
+
+
+    # ========================================================
+    # TRANSLATOR TAB
+    # ========================================================
+
+    with gr.Tab("🌐 Translator"):
+
+        with gr.Row():
+
+            source_language = gr.Dropdown(
+                choices=languages,
+                value="English",
+                label="From Language",
+                filterable=True
+            )
+
+            swap_button = gr.Button(
+                "⇄",
+                scale=0,
+                min_width=70
+            )
+
+            target_language = gr.Dropdown(
+                choices=languages,
+                value="Urdu",
+                label="To Language",
+                filterable=True
+            )
+
+
+        with gr.Row():
+
+            with gr.Column():
+
+                input_text = gr.Textbox(
+                    label="📝 Write Your Text",
+                    placeholder=(
+                        "Example: I am working "
+                        "on the bakend..."
+                    ),
+                    lines=12
+                )
+
+                suggestions = gr.Markdown(
+                    "💡 **Suggestions:** Start typing..."
+                )
+
+
+            with gr.Column():
+
+                corrected_text = gr.Textbox(
+                    label="🔧 Corrected Text",
+                    lines=12
+                )
+
+
+        with gr.Row():
+
+            output_text = gr.Textbox(
+                label="✨ Translation",
+                lines=12
+            )
+
+
+        correction_status = gr.Markdown(
+            "Ready."
+        )
+
+
+        with gr.Row():
+
+            translate_button = gr.Button(
+                "🚀 TRANSLATE + AUTO CORRECT",
+                variant="primary",
+                elem_classes="main-button"
+            )
+
+            clear_button = gr.Button(
+                "🧹 CLEAR"
+            )
+
+
+        # Live suggestions
+        input_text.input(
+            fn=suggestions_for_text,
+            inputs=[
+                input_text,
+                source_language
+            ],
+            outputs=suggestions
+        )
+
+
+        # Translation
+        translate_button.click(
+            fn=translate_text,
+            inputs=[
+                input_text,
+                source_language,
+                target_language
+            ],
+            outputs=[
+                corrected_text,
+                output_text,
+                correction_status
+            ]
+        )
+
+
+        # Swap
+        swap_button.click(
+            fn=swap_languages,
+            inputs=[
+                source_language,
+                target_language
+            ],
+            outputs=[
+                source_language,
+                target_language
+            ]
+        )
+
+
+        # Clear
+        clear_button.click(
+            fn=lambda: (
+                "",
+                "",
+                "",
+                "💡 **Suggestions:** Start typing...",
+                "Ready."
+            ),
+            outputs=[
+                input_text,
+                corrected_text,
+                output_text,
+                suggestions,
+                correction_status
+            ]
+        )
+
+
+    # ========================================================
+    # WEBSITE TAB
+    # ========================================================
+
+    with gr.Tab("🔗 Website Translator"):
+
+        gr.Markdown(
+            """
+            ## 🔗 Translate Website
+
+            Enter a public website URL.
+            The readable text will be extracted and translated.
+            """
+        )
+
+        website_url = gr.Textbox(
+            label="🌐 Website URL",
+            placeholder="https://example.com"
+        )
+
+
+        with gr.Row():
+
+            url_source = gr.Dropdown(
+                choices=languages,
+                value="English",
+                label="Website Language",
+                filterable=True
+            )
+
+            url_target = gr.Dropdown(
+                choices=languages,
+                value="Urdu",
+                label="Translate To",
+                filterable=True
+            )
+
+
+        url_button = gr.Button(
+            "🌐 TRANSLATE WEBSITE",
+            variant="primary",
+            elem_classes="main-button"
+        )
+
+
+        with gr.Row():
+
+            original_web = gr.Textbox(
+                label="📄 Original Website Text",
+                lines=18
+            )
+
+            translated_web = gr.Textbox(
+                label="✨ Translated Website",
+                lines=18
+            )
+
+
+        url_status = gr.Markdown(
+            "Enter a URL."
+        )
+
+
+        url_button.click(
+            fn=translate_url,
+            inputs=[
+                website_url,
+                url_source,
+                url_target
+            ],
+            outputs=[
+                original_web,
+                translated_web,
+                url_status
+            ]
+        )
+
+
+    # ========================================================
+    # HISTORY TAB
+    # ========================================================
+
+    with gr.Tab("🕘 History"):
+
+        gr.Markdown(
+            """
+            ## 🕘 Translation History
+
+            All translations are saved locally in SQLite.
+            """
+
+        )
+
+        history_table = gr.Dataframe(
+
+            headers=[
+                "ID",
+                "From",
+                "To",
+                "Type",
+                "Original",
+                "Corrected",
+                "Translation",
+                "Date"
+            ],
+
+            value=get_history(),
+
+            interactive=False,
+
+            wrap=True
+        )
+
+
+        with gr.Row():
+
+            refresh_button = gr.Button(
+                "🔄 Refresh"
+            )
+
+            delete_button = gr.Button(
+                "🗑️ Delete All History",
+                variant="stop"
+            )
+
+
+        refresh_button.click(
+            fn=get_history,
+            outputs=history_table
+        )
+
+
+        delete_button.click(
+            fn=clear_history,
+            outputs=history_table
+        )
+
+
+    # ========================================================
+    # ABOUT
+    # ========================================================
+
+    with gr.Tab("ℹ️ About"):
+
+        gr.Markdown(
+            """
+            # 🌍 World Translator Pro+
+
+            ### 🧠 Smart Features
+
+            **1. Word Suggestions**
+
+            Type:
+
+            `back`
+
+            Suggestions can include:
+
+            `backend • background • backup • backbone`
+
+            **2. Typo Correction**
+
+            Type:
+
+            `bakend`
+
+            System can detect:
+
+            `backend`
+
+            **3. Translation**
+
+            Corrected text is then translated.
+
+            **4. History**
+
+            Original text, corrected text and translation
+            are saved.
+
+            **5. Website Translation**
+
+            Public webpage text can be extracted and translated.
+
+            ### 🌐 Languages
+
+            The application uses the languages supported by
+            the translation service, including Urdu, Punjabi,
+            Pashto, Hindi, English, Chinese, German, Arabic,
+            French, Spanish and many more.
+
+            ### 📱 Mobile
+
+            The interface is responsive and can be opened
+            from a mobile browser using the Gradio public link.
+            """
+        )
+
+
+# ============================================================
+# 24. LAUNCH
+# ============================================================
+
+print("=" * 65)
+print("🌍 WORLD TRANSLATOR PRO+")
+print("=" * 65)
+print("Languages:", len(languages))
+print("Database:", DB_NAME)
+print("Smart correction: ENABLED")
+print("Word suggestions: ENABLED")
+print("Website translation: ENABLED")
+print("Translation history: ENABLED")
+print("=" * 65)
+
+app.launch(
+    share=True,
+    debug=False,
+    show_error=True,
+    css=CSS
+)
